@@ -1,0 +1,8 @@
+name = "dublin-bikes-decision-support"
+main = "tool/worker.js"
+compatibility_date = "2026-12-14"
+workers_dev = true
+
+[vars]
+GBFS_URL = "https://api.cyclocity.fr/contracts/dublin/gbfs/station_status.json"
+ALLOWED_ORIGIN = "https://ceataioh-coder.github.io"
