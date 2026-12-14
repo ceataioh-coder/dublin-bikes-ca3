@@ -7,3 +7,6 @@ workers_dev = true
 GBFS_URL = "https://api.cyclocity.fr/contracts/dublin/gbfs/station_status.json"
 ALLOWED_ORIGIN = "https://ceataioh-coder.github.io"
 GEMINI_MODEL = "gemini-3.8-flash"
+SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRQRO-7ovxAQTP3KgOeDgtmFK4ruN7J6-32uCw4IMw9_MyIYA-im1_JXcuHCvvinGUF9HTyN6SonxE4/pub?gid=22478107&single=true&output=csv"
+
+SUMMARY_CSV_URL = "https://ceataioh-coder.github.io/dublin-bikes-ca3/station_summary.csv"
