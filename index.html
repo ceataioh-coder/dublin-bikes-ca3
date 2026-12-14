@@ -25,7 +25,7 @@
 <section class="panel"><h2>Station recommendations</h2><div class="table-wrap"><table><thead><tr><th>Station</th><th>Live bikes</th><th>Free docks</th><th>Historical low-stock rate (June summary)</th><th>Trigger (summary)</th><th>Recommendation</th><th>Bikes allocated (Sheet policy)</th><th>Station updated (GBFS)</th><th>Operator note (Sheet)</th><th>Reason</th></tr></thead><tbody id="results"><tr><td colspan="8" class="small">No live decision loaded yet.</td></tr></tbody></table></div></section>
 <p class="foot"><strong>Important:</strong> The 20-bike van limit and 8-bike per-station delivery limit are fictional planning assumptions for this coursework, not Dublin Bikes operating facts. Data measures stock snapshots, not actual lost trips. The tool is advisory; a human supervisor makes the final decision. Historical summary: June 2026 stored CSV (Dublin City Council / Smart Dublin, CC BY 4.0). Live values and station update times: Dublin Bikes GBFS feed. Station inputs, notes and constraints: published Google Sheet.</p>
 </main>
-<script src="config.js?v=2"></script>
+<script src="config.js"></script>
 <script>
 let latest=null;
 const statusEl=document.getElementById('status');
@@ -41,7 +41,7 @@ async function run(question='What should we do today?'){
   const res=await fetch(worker.replace(/\/$/,'')+'/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question})});
   const data=await res.json();if(!res.ok||!data.ok)throw new Error(data.error||'The live decision request failed.');
   latest=data;const d=data.decision;
-  statusEl.className='status success';statusEl.textContent='Live feed refreshed. Feed timestamp: '+(d.feed_updated_at||'not supplied')+' · Decision calculated: '+d.generated_at;
+  statusEl.className='status '+(data.ai_status==='unavailable'?'error':'success');statusEl.textContent='Live feed refreshed. Feed timestamp: '+(d.feed_updated_at||'not supplied')+' · Decision calculated: '+d.generated_at+(data.ai_status==='unavailable'?' · Gemini explanation unavailable; deterministic station allocation is still shown below.':'');
   document.getElementById('answer').textContent=data.explanation||'';
   const candidates=d.candidates||[];
   document.getElementById('results').innerHTML=(d.stations||[]).map(r=>`<tr><td><strong>${esc(r.station_name)}</strong><div class="small">Station ${esc(r.station_id)}</div></td><td>${esc(r.live_bikes_used??'—')}</td><td>${esc(r.live_docks_available??'—')}</td><td>${r.historical_low_stock_rate===undefined?'—':fmt(r.historical_low_stock_rate)}</td><td>${esc(r.low_bike_threshold??'—')}</td><td>${tag(r.recommendation)}</td><td>${esc(r.allocated_bikes??'—')}</td><td>${esc(timeLabel(r.live_last_reported))}</td><td>${esc(r.operator_note||'—')}</td><td>${esc(r.reason||'')}</td></tr>`).join('')||'<tr><td colspan="10">No station results.</td></tr>';

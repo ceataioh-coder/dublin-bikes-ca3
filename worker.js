@@ -1,7 +1,7 @@
 import { applyDecisionPolicy } from './policy.mjs';
 
 const DEFAULT_GBFS_URL = 'https://api.cyclocity.fr/contracts/dublin/gbfs/station_status.json';
-const DEFAULT_MODEL = 'gemini-3.8-flash';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const HISTORICAL_INSIGHTS = [
   'Weekday 07:00-09:59: 13,771 of 61,035 active station observations (22.56%) had 2 or fewer bikes.',
   'Across 114 stations with at least 300 weekday-morning observations, mean station low-stock rate was 23.95% and median was 16.48%.',
@@ -76,55 +76,93 @@ async function getSnapshot(env) {
   return { sheetRows, summaryRows, liveRows, feedUpdatedAt:updated, feedVersion:feed.version || 'not supplied' };
 }
 async function askGemini(env, question, decision, insights, summaryRows) {
-  if (!env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set as a Cloudflare Worker secret. The AI part of the tool is not configured.');
-  const model=env.GEMINI_MODEL || DEFAULT_MODEL;
-  const decisionById = new Map((decision.stations || []).map(x => [String(x.station_id), x]));
-  const stationResults = (summaryRows || []).map(h => {
-    const d = decisionById.get(String(h.station_id)) || {};
-    return {
-      station_id: h.station_id,
-      station_name: h.station_name,
-      weekday_am_observations: Number(h.am_obs_count),
-      weekday_am_low_count: Number(h.am_low_count),
-      weekday_am_low_stock_rate_pct: Number((Number(h.am_low_stock_rate) * 100).toFixed(2)),
-      historical_risk_band: h.historical_risk_band,
-      historical_trigger_bikes: Number(h.low_bike_threshold),
-      historical_refill_target_bikes: Number(h.target_bikes_q90),
-      analysis_eligible: String(h.analysis_eligible).toLowerCase() === 'true',
-      live_bikes: d.live_bikes_used ?? null,
-      live_free_docks: d.live_docks_available ?? null,
-      live_update_age_minutes: d.live_update_age_minutes ?? null,
-      recommendation: d.recommendation || 'NEEDS REVIEW',
-      reason: d.reason || 'No current decision result for this station.',
-      requested_bikes: d.requested_bikes ?? 0,
-      allocated_bikes: d.allocated_bikes ?? 0,
-      hold_note_present: /^HOLD:/i.test(String(d.operator_note || ''))
-    };
+  if (!env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set as a Cloudflare Worker secret.');
+  const model = env.GEMINI_MODEL || DEFAULT_MODEL;
+
+  // Keep the prompt small: the deterministic policy already processes every station.
+  // Gemini only explains the result; it does not calculate or change allocations.
+  const candidates = (decision.candidates || []).slice(0, 8);
+  const questionLower = String(question || '').toLowerCase();
+  const namedStation = (decision.stations || []).find(s => {
+    const name = String(s.station_name || '').toLowerCase();
+    return name.length > 2 && questionLower.includes(name);
   });
-  const compactDecision = {
-    generated_at:decision.generated_at, feed_updated_at:decision.feed_updated_at,
-    van_capacity_bikes:decision.van_capacity_bikes,
-    allocated_bikes:decision.allocated_bikes,
-    remaining_van_capacity:decision.remaining_van_capacity,
-    priority_station_count:decision.candidates.length,
-    station_results:stationResults,
-    policy_note:decision.policy_note
+  const selected = [...candidates];
+  if (namedStation && !selected.some(s => String(s.station_id) === String(namedStation.station_id))) {
+    selected.push(namedStation);
+  }
+
+  const compact = {
+    generated_at: decision.generated_at,
+    feed_updated_at: decision.feed_updated_at,
+    van_capacity_bikes: decision.van_capacity_bikes,
+    allocated_bikes: decision.allocated_bikes,
+    remaining_van_capacity: decision.remaining_van_capacity,
+    candidate_count: (decision.candidates || []).length,
+    stations_for_explanation: selected.map(s => ({
+      station_id: s.station_id,
+      station_name: s.station_name,
+      live_bikes: s.live_bikes_used,
+      free_docks: s.live_docks_available,
+      historical_low_stock_rate_pct: Number((Number(s.historical_low_stock_rate || 0) * 100).toFixed(1)),
+      historical_risk_band: s.historical_risk_band,
+      trigger_bikes: s.low_bike_threshold,
+      requested_bikes: s.requested_bikes,
+      allocated_bikes: s.allocated_bikes,
+      recommendation: s.recommendation,
+      reason: s.reason,
+      operator_note: s.operator_note || ''
+    }))
   };
-  const prompt = `You are explaining a bike-share redistribution decision to an operations supervisor.\n`+
-    `Do not change the deterministic policy result or invent values. Clearly distinguish facts, policy rules and assumptions. A Sheet note beginning HOLD: blocks delivery and requires operator review; other notes are context only.\n`+
-    `The van capacity is a fictional CA3 assumption. Historical information is stored separately as one computed summary row per station from the full June 2026 file; the Google Sheet contains station inputs, resources, constraints and rehearsal overrides.\n`+
-    `The data measures station stock snapshots, not lost trips or unserved riders.\n`+
-    `Decision summary JSON (all station rows, one per station):\n${JSON.stringify(compactDecision)}\n\n`+
-    `Historical insights:\n${JSON.stringify(insights)}\n\n`+
-    `Supervisor question: ${question}\n\n`+
-    `Answer in plain English, briefly. The coded table already shows the recommendation for every station; summarise the highest priorities and explain a named station when asked. Cite only supplied station names, timestamps and figures. If the question is outside these data, say so.`;
-  const resp=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`, {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{temperature:0.2,maxOutputTokens:600}})
-  });
-  if (!resp.ok) throw new Error(`Gemini API returned HTTP ${resp.status}. Check the model name, key and quota.`);
-  const body=await resp.json();
-  return body?.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('\n') || 'No AI explanation was returned.';
+
+  const prompt = [
+    'Explain this Dublin Bikes morning redistribution result to an operations supervisor in plain English.',
+    'The coded policy has already made every station decision and allocated the van capacity. Do not change, override or invent any recommendation or number.',
+    'The van limit is a fictional coursework assumption. Historical data is June 2026 station stock snapshots, not lost trips or unserved riders.',
+    'A Sheet note beginning HOLD: blocks delivery and requires operator review.',
+    `Decision summary: ${JSON.stringify(compact)}`,
+    `Historical findings: ${JSON.stringify(insights)}`,
+    `Supervisor question: ${String(question || 'What should we do today?').slice(0, 500)}`,
+    'Answer in no more than 120 words. Use only supplied facts. If the question cannot be answered from these data, say so.'
+  ].join('\n\n');
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      thinkingConfig: { thinkingLevel: 'MINIMAL' },
+      maxOutputTokens: 600
+    }
+  };
+
+  // One short retry for transient quota/service-pressure responses; don't loop on timeouts.
+  let response;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (response.ok) break;
+    if (attempt === 0 && (response.status === 429 || response.status === 503)) {
+      await new Promise(resolve => setTimeout(resolve, 700));
+      continue;
+    }
+    let detail = '';
+    try {
+      const errBody = await response.clone().json();
+      detail = errBody?.error?.message || '';
+    } catch (_) {
+      try { detail = (await response.clone().text()).slice(0, 250); } catch (_) { /* no detail */ }
+    }
+    throw new Error(`Gemini returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+  }
+
+  if (!response || !response.ok) throw new Error('Gemini did not return a successful response.');
+  const body = await response.json();
+  const text = body?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n').trim();
+  if (!text) throw new Error('Gemini returned an empty explanation.');
+  return text;
 }
 
 export default {
@@ -141,8 +179,19 @@ export default {
       const {sheetRows,summaryRows,liveRows,feedUpdatedAt,feedVersion}=await getSnapshot(env);
       const decision=applyDecisionPolicy({sheetRows,summaryRows,liveRows,feedUpdatedAt});
       const insights=HISTORICAL_INSIGHTS;
-      const explanation=await askGemini(env,question,decision,insights,summaryRows);
-      return json({ok:true,question,feed_version:feedVersion,decision,explanation,live_source:env.GBFS_URL||DEFAULT_GBFS_URL},200,headers);
+      let explanation;
+      let aiStatus = 'ok';
+      try {
+        explanation = await askGemini(env, question, decision, insights, summaryRows);
+      } catch (aiError) {
+        // Preserve the deterministic station decisions if Gemini is temporarily unavailable.
+        aiStatus = 'unavailable';
+        const top = (decision.candidates || []).slice(0, 5)
+          .map(s => `${s.station_name}: ${s.recommendation}, ${s.allocated_bikes} bikes allocated (${s.reason})`)
+          .join('; ');
+        explanation = `Gemini could not provide an explanation on this request (${aiError.message}). The station recommendations and van allocation shown below were still calculated by the fixed policy using the Sheet, June 2026 history and live station feed. Highest-priority results: ${top || 'No stations currently qualify for delivery'}. A supervisor must review the results before acting.`;
+      }
+      return json({ok:true,ai_status:aiStatus,question,feed_version:feedVersion,decision,explanation,live_source:env.GBFS_URL||DEFAULT_GBFS_URL},200,headers);
     } catch (e) {
       return json({ok:false,error:e.message||String(e),safety:'No recommendation should be acted on until the live data and Sheet connection are restored.'},502,headers);
     }
