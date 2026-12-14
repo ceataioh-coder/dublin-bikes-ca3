@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dublin Bikes - Morning Rebalancing Decision Support</title>
+<style>
+:root{--ink:#17243a;--navy:#101c38;--blue:#2556a5;--pale:#f4f7fb;--line:#dce4ef;--muted:#60718a;--green:#16734a;--amber:#9a6510;--red:#a12d2d}
+*{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}.wrap{max-width:1180px;margin:auto;padding:26px 18px 54px}.hero{background:linear-gradient(120deg,#101c38,#203e72);color:#fff;border-radius:20px;padding:26px 28px;margin-bottom:18px}.eyebrow{letter-spacing:.14em;text-transform:uppercase;font-size:11px;color:#b9c9e8;font-weight:700}.hero h1{font-size:clamp(24px,4vw,36px);line-height:1.13;margin:8px 0}.hero p{margin:8px 0 0;color:#dce6f6;max-width:760px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}.card,.panel{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 3px 12px rgba(20,40,70,.04)}.metric{font-size:26px;font-weight:750;font-variant-numeric:tabular-nums}.small{color:var(--muted);font-size:12px}.panel{margin-top:14px}.panel h2{font-size:19px;margin:0 0 12px}.actions{display:flex;gap:8px;flex-wrap:wrap}button{border:0;border-radius:10px;background:var(--blue);color:#fff;font-weight:700;padding:11px 16px;cursor:pointer}button:disabled{opacity:.55;cursor:wait}input{width:min(650px,100%);border:1px solid var(--line);border-radius:10px;padding:12px;font:inherit}.status{padding:10px 12px;border-radius:9px;background:#eef3f8;color:#344a67;margin:10px 0}.error{background:#fff1f1;color:var(--red)}.success{background:#eef9f2;color:var(--green)}.answer{white-space:pre-wrap}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:800px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);font-size:13px}th{background:#f4f7fb;color:#455872;position:sticky;top:0}.tag{display:inline-block;padding:3px 7px;border-radius:999px;font-size:11px;font-weight:800;white-space:nowrap}.first{background:#fff0df;color:#8b4d00}.second{background:#edf3ff;color:#244d95}.none{background:#edf1f5;color:#536273}.no{background:#fbeaea;color:#9b2626}.foot{font-size:12px;color:var(--muted);margin-top:18px}.foot strong{color:#334967}
+@media(max-width:850px){.grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:500px){.grid{grid-template-columns:1fr 1fr}.wrap{padding:14px 10px}.hero{padding:20px}}
+</style>
+</head>
+<body><main class="wrap">
+<section class="hero"><div class="eyebrow">Operations decision support · prototype</div><h1>Dublin Bikes morning rebalancing</h1><p>Uses June 2026 station history and the current public station feed to help an operations supervisor decide where limited van capacity should go.</p></section>
+<section class="grid">
+ <div class="card"><div class="small">Historical source</div><div class="metric">606,510</div><div class="small">active June station records</div></div>
+ <div class="card"><div class="small">Stations assessed</div><div class="metric">114</div><div class="small">one partial-history station held back</div></div>
+ <div class="card"><div class="small">Van capacity</div><div class="metric">20</div><div class="small">bikes per morning shift · fictional assumption</div></div>
+ <div class="card"><div class="small">Low-stock baseline</div><div class="metric">22.56%</div><div class="small">weekday 07:00–09:59, 2 bikes or fewer</div></div>
+</section>
+<section class="panel"><h2>Run today's decision</h2><p class="small">The page requests the separate stored station summary, published Google Sheet and fresh station feed each time. If either source is unavailable or stale, it returns an error instead of using old live values.</p>
+ <div class="actions"><button id="run">Refresh live data and prioritise stations</button></div><div id="status" class="status">Set the Worker URL in <code>config.js</code> before using the live decision.</div>
+ <div id="summary" class="grid" style="display:none"></div>
+</section>
+<section class="panel"><h2>Ask about the result</h2><form id="askform"><input id="question" placeholder="e.g. Why is Hardwicke Place high priority?"/><button type="submit">Ask</button></form><div id="answer" class="answer" style="margin-top:12px"></div></section>
+<section class="panel"><h2>Station recommendations</h2><div class="table-wrap"><table><thead><tr><th>Station</th><th>Live bikes</th><th>Free docks</th><th>Historical low-stock rate (June summary)</th><th>Trigger (summary)</th><th>Recommendation</th><th>Bikes allocated (Sheet policy)</th><th>Station updated (GBFS)</th><th>Operator note (Sheet)</th><th>Reason</th></tr></thead><tbody id="results"><tr><td colspan="8" class="small">No live decision loaded yet.</td></tr></tbody></table></div></section>
+<p class="foot"><strong>Important:</strong> The 20-bike van limit and 8-bike per-station delivery limit are fictional planning assumptions for this coursework, not Dublin Bikes operating facts. Data measures stock snapshots, not actual lost trips. The tool is advisory; a human supervisor makes the final decision. Historical summary: June 2026 stored CSV (Dublin City Council / Smart Dublin, CC BY 4.0). Live values and station update times: Dublin Bikes GBFS feed. Station inputs, notes and constraints: published Google Sheet.</p>
+</main>
+<script src="config.js"></script>
+<script>
+let latest=null;
+const statusEl=document.getElementById('status');
+function tag(level){if(level==='VISIT FIRST')return '<span class="tag first">VISIT FIRST</span>';if(level==='VISIT IF CAPACITY ALLOWS')return '<span class="tag second">VISIT IF CAPACITY ALLOWS</span>';if(level==='NO DELIVERY')return '<span class="tag no">NO DELIVERY</span>';return '<span class="tag none">'+level+'</span>';}
+function fmt(v){return (Number(v)*100).toFixed(1)+'%';}
+function esc(v){return String(v??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));}
+function timeLabel(v){if(v===undefined||v===null||v==='')return '—';const n=Number(v);const d=Number.isFinite(n)&&String(v).trim()!==''?new Date(n*1000):new Date(v);return Number.isNaN(d.getTime())?'—':d.toLocaleString('en-IE',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'});}
+async function run(question='What should we do today?'){
+ const worker=window.APP_CONFIG?.workerUrl;
+ if(!worker||worker.includes('ADD_YOUR')){statusEl.className='status error';statusEl.textContent='The Worker URL has not been configured yet. Follow README_DEPLOYMENT.md.';return;}
+ const btn=document.getElementById('run');btn.disabled=true;statusEl.className='status';statusEl.textContent='Fetching current station availability and applying the policy...';
+ try{
+  const res=await fetch(worker.replace(/\/$/,'')+'/api/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question})});
+  const data=await res.json();if(!res.ok||!data.ok)throw new Error(data.error||'The live decision request failed.');
+  latest=data;const d=data.decision;
+  statusEl.className='status success';statusEl.textContent='Live feed refreshed. Feed timestamp: '+(d.feed_updated_at||'not supplied')+' · Decision calculated: '+d.generated_at;
+  document.getElementById('answer').textContent=data.explanation||'';
+  const candidates=d.candidates||[];
+  document.getElementById('results').innerHTML=(d.stations||[]).map(r=>`<tr><td><strong>${esc(r.station_name)}</strong><div class="small">Station ${esc(r.station_id)}</div></td><td>${esc(r.live_bikes_used??'—')}</td><td>${esc(r.live_docks_available??'—')}</td><td>${r.historical_low_stock_rate===undefined?'—':fmt(r.historical_low_stock_rate)}</td><td>${esc(r.low_bike_threshold??'—')}</td><td>${tag(r.recommendation)}</td><td>${esc(r.allocated_bikes??'—')}</td><td>${esc(timeLabel(r.live_last_reported))}</td><td>${esc(r.operator_note||'—')}</td><td>${esc(r.reason||'')}</td></tr>`).join('')||'<tr><td colspan="10">No station results.</td></tr>';
+  document.getElementById('summary').style.display='grid';
+  document.getElementById('summary').innerHTML=`<div class="card"><div class="small">Candidates</div><div class="metric">${candidates.length}</div></div><div class="card"><div class="small">Bikes allocated</div><div class="metric">${d.allocated_bikes}</div></div><div class="card"><div class="small">Van capacity left</div><div class="metric">${d.remaining_van_capacity}</div></div><div class="card"><div class="small">Feed version</div><div class="metric">${data.feed_version||'GBFS'}</div></div>`;
+ }catch(e){statusEl.className='status error';statusEl.textContent=e.message;document.getElementById('answer').textContent='No recommendation should be acted on until the live source and Sheet connection are restored.';}
+ finally{btn.disabled=false;}
+}
+document.getElementById('run').addEventListener('click',()=>run());
+document.getElementById('askform').addEventListener('submit',e=>{e.preventDefault();run(document.getElementById('question').value||'What should we do today?');});
+</script></body></html>
