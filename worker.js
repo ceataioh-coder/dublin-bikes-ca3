@@ -75,6 +75,27 @@ async function getSnapshot(env) {
   if ((Date.now() - updated*1000) > 15*60*1000 || updated*1000 > Date.now()+60*1000) throw new Error('The live GBFS feed timestamp is stale or invalid. No visit recommendation has been issued.');
   return { sheetRows, summaryRows, liveRows, feedUpdatedAt:updated, feedVersion:feed.version || 'not supplied' };
 }
+function answerHistoricalStationQuestion(question, summaryRows) {
+  const q = String(question || '').toLowerCase();
+
+  const station = (summaryRows || []).find(row =>
+    q.includes(String(row.station_name || '').toLowerCase())
+  );
+
+  if (!station || !/(histor|risk|shortage|low.stock|rate|morning|why)/i.test(q)) {
+    return null;
+  }
+
+  const observations = Number(station.am_obs_count);
+  const lowCount = Number(station.am_low_count);
+  const rate = Number(station.am_low_stock_rate);
+
+  if (!observations || !Number.isFinite(lowCount) || !Number.isFinite(rate)) {
+    return null;
+  }
+
+  return `Historical data lookup (June 2026): ${station.station_name} (Station ${station.station_id}) had ${lowCount} low-stock observations out of ${observations} weekday-morning observations. That is a low-stock rate of ${(rate * 100).toFixed(2)}%. The stored summary classifies this station as ${station.historical_risk_band} historical risk.`;
+}
 async function askGemini(env, question, decision, insights, summaryRows) {
   if (!env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set as a Cloudflare Worker secret.');
   const model = env.GEMINI_MODEL || DEFAULT_MODEL;
@@ -182,7 +203,13 @@ export default {
       let explanation;
       let aiStatus = 'ok';
       try {
-        explanation = await askGemini(env, question, decision, insights, summaryRows);
+        const historicalLookup = answerHistoricalStationQuestion(question, summaryRows);
+
+if (historicalLookup) {
+  explanation = historicalLookup;
+} else {
+  explanation = await askGemini(env, question, decision, insights, summaryRows);
+} 
       } catch (aiError) {
         // Preserve the deterministic station decisions if Gemini is temporarily unavailable.
         aiStatus = 'unavailable';
