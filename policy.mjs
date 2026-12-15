@@ -1,6 +1,6 @@
 export const DEFAULT_VAN_CAPACITY = 20; // fictional CA3 planning assumption
 export const DEFAULT_STATION_LIMIT = 8; // fictional CA3 planning assumption
-export const STALE_AFTER_MINUTES = 15;
+export const STALE_AFTER_MINUTES = 5;
 
 function numberOr(value, fallback = 0) {
   const n = Number(value);
@@ -53,14 +53,17 @@ export function applyDecisionPolicy({ sheetRows, summaryRows, liveRows, feedUpda
     const stationTimestamp = epochSeconds(!blank(live.last_reported) ? live.last_reported : feedUpdatedAt);
     const reportTs = stationTimestamp * 1000;
     const ageMinutes = reportTs > 0 ? Math.max(0, (now - reportTs) / 60000) : null;
-    if (ageMinutes === null || ageMinutes > STALE_AFTER_MINUTES) {
+    const hasBikeOverride = !blank(input.override_live_bikes);
+    // A rehearsal override may deliberately replace the stale live bike count for a controlled test.
+    // It is clearly labelled as a rehearsal and must be cleared before normal operation.
+    if ((ageMinutes === null || ageMinutes > STALE_AFTER_MINUTES) && !hasBikeOverride) {
       const ageText = ageMinutes === null ? 'unavailable' : `${ageMinutes.toFixed(1)} minutes old`;
-      excluded.push({ station_id:id, station_name:input.station_name, recommendation:'CHECK LIVE DATA', reason:`Station update time is ${ageText}.` });
+      excluded.push({ station_id:id, station_name:input.station_name, recommendation:'CHECK LIVE DATA', reason:`Station update time is ${ageText}; GBFS station data must be no more than ${STALE_AFTER_MINUTES} minutes old. No delivery recommendation is issued.` });
       continue;
     }
     const actualBikes = Number(bikeValue);
     const actualDocks = Number(dockValue);
-    const bikes = !blank(input.override_live_bikes) ? numberOr(input.override_live_bikes, actualBikes) : actualBikes;
+    const bikes = hasBikeOverride ? numberOr(input.override_live_bikes, actualBikes) : actualBikes;
     const stationLimit = !blank(input.override_station_delivery_limit)
       ? Math.max(0, numberOr(input.override_station_delivery_limit, DEFAULT_STATION_LIMIT))
       : Math.max(0, numberOr(input.station_delivery_limit, DEFAULT_STATION_LIMIT));
@@ -90,8 +93,12 @@ export function applyDecisionPolicy({ sheetRows, summaryRows, liveRows, feedUpda
         reason = `Live bikes (${bikes}) are at/below the station threshold (${threshold}), but historical risk is below the network high-risk cut-off.`;
       }
     }
+    if (hasBikeOverride) {
+      reason = `REHEARSAL ONLY: bike count overridden from ${actualBikes} to ${bikes}. ${reason}`;
+    }
     eligible.push({
       station_id:id, station_name:input.station_name, address:input.address, operator_note:noteText,
+      rehearsal_override_applied:hasBikeOverride,
       live_bikes_actual:actualBikes, live_bikes_used:bikes, live_docks_available:actualDocks,
       historical_low_stock_rate:histRate, historical_risk_band:historic.historical_risk_band,
       low_bike_threshold:threshold, target_bikes_q90:target, station_delivery_limit:stationLimit,
@@ -122,6 +129,11 @@ export function applyDecisionPolicy({ sheetRows, summaryRows, liveRows, feedUpda
     remaining_van_capacity: remaining,
     candidates: eligible.filter(x => !['NO VISIT','HOLD FOR OPERATOR REVIEW'].includes(x.recommendation)),
     stations: all,
-    policy_note: 'Recommendations are advisory. An operations supervisor approves the final visit list.'
+    fresh_station_count: eligible.filter(x => !x.rehearsal_override_applied).length,
+    stale_station_count: excluded.filter(x => String(x.reason || '').includes('GBFS station data must be no more than')).length,
+    rehearsal_override_count: eligible.filter(x => x.rehearsal_override_applied).length,
+    station_freshness_limit_minutes: STALE_AFTER_MINUTES,
+    policy_note: 'Recommendations are advisory. If station data is stale, the station is held for review. A Sheet override is a labelled rehearsal only and must be cleared before normal use. An operations supervisor approves the final visit list.'
   };
 }
+
